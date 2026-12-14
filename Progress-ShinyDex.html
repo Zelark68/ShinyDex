@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Barre de progression</title>
+<style>
+  :root {
+    --bar-start: #ffb627;
+    --bar-end: #ff6b35;
+    --bar-complete-start: #4ade80;
+    --bar-complete-end: #14b8a6;
+    --track: rgba(15, 18, 30, .78);
+    --text: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body {
+    color: var(--text);
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-weight: 700;
+    padding: 4px 24px;
+    text-shadow: 0 2px 4px rgba(0, 0, 0, .85);
+  }
+  .widget { position: relative; display: flex; align-items: center; gap: 16px; height: 40px; }
+  .label { font-size: 22px; white-space: nowrap; }
+  .counter { display: flex; flex-direction: column; align-items: center; }
+  .total { font-size: 13px; line-height: 14px; text-transform: uppercase; letter-spacing: 1px; }
+  .numbers { font-size: 22px; line-height: 26px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .track {
+    position: relative;
+    flex: 1;
+    height: 14px;
+    border-radius: 7px;
+    overflow: hidden;
+    background: var(--track);
+    border: 2px solid rgba(255, 255, 255, .9);
+  }
+  .fill {
+    position: relative;
+    width: 0;
+    height: 100%;
+    border-radius: 5px 0 0 5px;
+    background: linear-gradient(90deg, var(--bar-start), var(--bar-end));
+    transition: width .9s cubic-bezier(.22, 1, .36, 1);
+  }
+  .complete .fill {
+    border-radius: 5px;
+    background: linear-gradient(90deg, var(--bar-complete-start), var(--bar-complete-end));
+  }
+  .percent { display: none; }
+  .pulse .track { animation: pulse .7s ease-out; }
+  @keyframes pulse {
+    0%   { transform: scale(1); box-shadow: 0 0 0 rgba(255, 182, 39, 0); }
+    35%  { transform: scaleY(1.3); box-shadow: 0 0 16px rgba(255, 182, 39, .95); }
+    100% { transform: scale(1); box-shadow: 0 0 0 rgba(255, 182, 39, 0); }
+  }
+  .delta {
+    position: absolute;
+    right: 120px;
+    top: 0;
+    font-size: 26px;
+    color: #ffe08a;
+    animation: rise 1.4s ease-out forwards;
+    pointer-events: none;
+  }
+  @keyframes rise {
+    0%   { opacity: 0; transform: translateX(20px); }
+    20%  { opacity: 1; }
+    100% { opacity: 0; transform: translateX(-40px); }
+  }
+  .status { position: absolute; left: 50%; top: 4px; transform: translateX(-50%); font-size: 16px; color: #ffd0d0; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="widget" id="widget">
+  <span class="label" id="label"></span>
+  <div class="track">
+    <div class="fill" id="fill"></div>
+    <div class="percent" id="percent">0 %</div>
+  </div>
+  <div class="counter">
+    <span class="total">Total</span>
+    <span class="numbers" id="numbers">0 / 0</span>
+  </div>
+  <div class="status" id="status"></div>
+</div>
+
+<script>
+  // ===== À PERSONNALISER =====
+  const CONFIG = {
+    sheetId: "1JHDJ6BDDWOGBK37EygYfqgAEXM1Vhk_8aHGjKRTwtic", // partie entre /d/ et /edit dans l'URL
+    tabName: "",           // nom de l'onglet ; vide = premier onglet
+    cell: "F13",            // cellule contenant la valeur à afficher
+    goal: "100",             // objectif de la barre
+    label: "Shiny trouvés", // texte affiché
+    refreshSeconds: 5      // fréquence d'actualisation
+  };
+  // ===========================
+
+  const params = new URLSearchParams(location.search);
+  const settings = {
+    ...CONFIG,
+    sheetId: params.get("sheet") || CONFIG.sheetId,
+    tabName: params.get("tab") ?? CONFIG.tabName,
+    cell: (params.get("cell") || CONFIG.cell).toUpperCase(),
+    goal: Math.max(1, Number(params.get("goal")) || CONFIG.goal),
+    label: params.get("label") || CONFIG.label
+  };
+  const demo = params.get("demo") === "1";
+
+  const el = {
+    widget: document.getElementById("widget"),
+    label: document.getElementById("label"),
+    numbers: document.getElementById("numbers"),
+    fill: document.getElementById("fill"),
+    percent: document.getElementById("percent"),
+    status: document.getElementById("status")
+  };
+
+  let current = null;
+  el.label.textContent = settings.label;
+
+  function loadSheet() {
+    return new Promise((resolve, reject) => {
+      const callback = "sheetCallback" + Date.now();
+      const script = document.createElement("script");
+      const timer = setTimeout(() => finish(reject, new Error("Feuille inaccessible : vérifiez son partage")), 10000);
+
+      function finish(done, value) {
+        clearTimeout(timer);
+        window[callback] = () => {};
+        script.remove();
+        done(value);
+      }
+
+      window[callback] = data => finish(resolve, data);
+      window.google = { visualization: { Query: { setResponse: window[callback] } } };
+      script.onerror = () => finish(reject, new Error("Feuille inaccessible : vérifiez son partage"));
+
+      const query = new URLSearchParams({
+        tqx: "out:json;responseHandler:" + callback,
+        range: settings.cell,
+        headers: "0",
+        cacheBust: String(Date.now())
+      });
+      if (settings.tabName) query.set("sheet", settings.tabName);
+      script.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(settings.sheetId)}/gviz/tq?${query}`;
+      document.head.appendChild(script);
+    });
+  }
+
+  function readValue(data) {
+    if (data.status === "error") {
+      throw new Error(data.errors?.[0]?.detailed_message || "Erreur Google Sheets");
+    }
+    const raw = data.table.rows[0]?.c?.[0]?.v;
+    if (raw === null || raw === undefined || String(raw).trim() === "") return 0;
+    const value = Number(String(raw).replace(/\s/g, "").replace(",", "."));
+    if (!Number.isFinite(value)) throw new Error(`La cellule ${settings.cell} ne contient pas un nombre`);
+    return value;
+  }
+
+  function celebrate(difference) {
+    el.widget.classList.remove("pulse");
+    void el.widget.offsetWidth; // relance l'animation
+    el.widget.classList.add("pulse");
+
+    const delta = document.createElement("div");
+    delta.className = "delta";
+    delta.textContent = "+" + difference;
+    el.widget.appendChild(delta);
+    delta.addEventListener("animationend", () => delta.remove());
+  }
+
+  function render(count) {
+    if (count === current) return;
+    if (current !== null && count > current) celebrate(count - current);
+    current = count;
+
+    const ratio = Math.min(count / settings.goal, 1);
+    el.numbers.textContent = `${count} / ${settings.goal}`;
+    el.percent.textContent = `${Math.floor(ratio * 100)} %`;
+    el.fill.style.width = `${ratio * 100}%`;
+    el.widget.classList.toggle("complete", count >= settings.goal);
+  }
+
+  async function refresh() {
+    try {
+      render(readValue(await loadSheet()));
+      el.status.textContent = "";
+    } catch (error) {
+      el.status.textContent = error.message;
+    }
+  }
+
+  if (demo) {
+    let value = 0;
+    render(value);
+    setInterval(() => render(++value), 2500);
+  } else if (settings.sheetId.startsWith("COLLER_ICI")) {
+    el.status.textContent = "Renseignez sheetId dans le fichier, ou ajoutez ?demo=1 à l'URL";
+    render(0);
+  } else {
+    refresh();
+    setInterval(refresh, settings.refreshSeconds * 1000);
+  }
+</script>
+</body>
+</html>
