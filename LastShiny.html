@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dernier shiny</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body {
+    color: #ffffff;
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-weight: 700;
+    padding: 8px;
+    text-shadow: 0 2px 4px rgba(0, 0, 0, .85);
+  }
+  .widget { display: flex; flex-direction: column; align-items: center; width: 220px; }
+  .label { font-size: 16px; line-height: 20px; text-transform: uppercase; letter-spacing: 1px; }
+  .frame { position: relative; display: grid; place-items: center; width: 160px; height: 140px; }
+  .sprite {
+    max-width: 160px;
+    max-height: 140px;
+    width: auto;
+    height: 120px;
+    object-fit: contain;
+    image-rendering: pixelated;
+    filter: drop-shadow(0 3px 4px rgba(0, 0, 0, .6));
+  }
+  .name { font-size: 24px; line-height: 30px; white-space: nowrap; }
+  .status { font-size: 13px; color: #ffd0d0; text-align: center; }
+  .catcher { font-size: 14px; line-height: 18px; color: #ffe08a; white-space: nowrap; }
+  .appear .sprite { animation: appear .8s cubic-bezier(.22, 1.4, .36, 1); }
+  @keyframes appear {
+    0%   { transform: scale(.2); opacity: 0; filter: brightness(4) drop-shadow(0 0 0 transparent); }
+    60%  { transform: scale(1.15); opacity: 1; filter: brightness(1.8) drop-shadow(0 0 16px #ffe08a); }
+    100% { transform: scale(1); filter: drop-shadow(0 3px 4px rgba(0, 0, 0, .6)); }
+  }
+  .spark {
+    position: absolute;
+    font-size: 26px;
+    color: #ffe08a;
+    animation: spark 1.2s ease-out forwards;
+    pointer-events: none;
+  }
+  @keyframes spark {
+    0%   { opacity: 0; transform: translate(0, 0) scale(.4); }
+    25%  { opacity: 1; }
+    100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1.2); }
+  }
+</style>
+</head>
+<body>
+<div class="widget" id="widget">
+  <span class="label" id="label"></span>
+  <div class="frame" id="frame">
+    <img class="sprite" id="sprite" alt="">
+  </div>
+  <span class="name" id="name"></span>
+  <span class="catcher" id="catcher"></span>
+  <span class="status" id="status"></span>
+</div>
+
+<script>
+  // ===== À PERSONNALISER =====
+  const CONFIG = {
+    sheetId: "1JHDJ6BDDWOGBK37EygYfqgAEXM1Vhk_8aHGjKRTwtic", // partie entre /d/ et /edit dans l'URL
+    gid: "631955015",         // numéro après gid= dans l'URL : onglet à lire
+    columns: { dex: "A", name: "B", caught: "E", catcher: "H", date: "I" },
+    label: "Dernier shiny",   // texte affiché
+    showCatcher: true,        // affiche « Attrapé par … »
+    shiny: true,              // false = sprite normal
+    refreshSeconds: 5         // fréquence d'actualisation
+  };
+  // ===========================
+
+  const params = new URLSearchParams(location.search);
+  const settings = {
+    ...CONFIG,
+    sheetId: params.get("sheet") || CONFIG.sheetId,
+    gid: params.get("gid") || CONFIG.gid,
+    label: params.get("label") || CONFIG.label,
+    showCatcher: params.has("catcher") ? params.get("catcher") !== "0" : CONFIG.showCatcher,
+    shiny: params.has("shiny") ? params.get("shiny") !== "0" : CONFIG.shiny
+  };
+  const demo = params.get("demo") === "1";
+  const STORAGE_KEY = "dernier-shiny-" + settings.sheetId + "-" + settings.gid;
+
+  const el = {
+    widget: document.getElementById("widget"),
+    frame: document.getElementById("frame"),
+    sprite: document.getElementById("sprite"),
+    name: document.getElementById("name"),
+    catcher: document.getElementById("catcher"),
+    status: document.getElementById("status")
+  };
+  document.getElementById("label").textContent = settings.label;
+
+  let history = null;   // clés des lignes cochées, de la plus ancienne à la plus récente
+  let shownKey = null;
+
+  // ---------- Lecture de la feuille ----------
+
+  function loadSheet() {
+    return new Promise((resolve, reject) => {
+      const callback = "sheetCallback" + Date.now();
+      const script = document.createElement("script");
+      const timer = setTimeout(() => finish(reject, new Error("Feuille inaccessible : vérifiez son partage")), 15000);
+
+      function finish(done, value) {
+        clearTimeout(timer);
+        window[callback] = () => {};
+        script.remove();
+        done(value);
+      }
+
+      window[callback] = data => finish(resolve, data);
+      window.google = { visualization: { Query: { setResponse: window[callback] } } };
+      script.onerror = () => finish(reject, new Error("Feuille inaccessible : vérifiez son partage"));
+
+      const c = settings.columns;
+      const query = new URLSearchParams({
+        tqx: "out:json;responseHandler:" + callback,
+        tq: `select ${c.dex}, ${c.name}, ${c.caught}, ${c.catcher}, ${c.date}`,
+        gid: settings.gid,
+        headers: "1",
+        cacheBust: String(Date.now())
+      });
+      script.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(settings.sheetId)}/gviz/tq?${query}`;
+      document.head.appendChild(script);
+    });
+  }
+
+  function text(cell) {
+    if (!cell) return "";
+    return String(cell.f ?? cell.v ?? "").trim();
+  }
+
+  function isChecked(cell) {
+    if (!cell) return false;
+    if (cell.v === true) return true;
+    return ["true", "vrai", "x", "oui", "✓", "✔", "1"].includes(text(cell).toLowerCase());
+  }
+
+  // Accepte « 06/07/26 18h43 », « 27/07/26 à 15h45 », « 06/07/2026 18:43 » ou une vraie date
+  function parseDate(cell) {
+    if (!cell || cell.v === null || cell.v === undefined) return 0;
+    const raw = String(cell.v);
+    let m = raw.match(/^Date\((\d+),(\d+),(\d+)(?:,(\d+),(\d+)(?:,(\d+))?)?\)$/);
+    if (m) return new Date(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0)).getTime();
+    m = text(cell).match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\D+(\d{1,2})\s*[h:]\s*(\d{0,2}))?/i);
+    if (!m) return 0;
+    const year = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+    return new Date(year, +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0)).getTime();
+  }
+
+  function readRows(data) {
+    if (data.status === "error") {
+      throw new Error(data.errors?.[0]?.detailed_message || "Erreur Google Sheets");
+    }
+    const rows = [];
+    data.table.rows.forEach((row, index) => {
+      const c = row.c || [];
+      const dex = parseInt(text(c[0]), 10);
+      const name = text(c[1]);
+      if (!dex || !name) return;
+      rows.push({
+        key: `${index}:${dex}`,
+        dex,
+        name,
+        caught: isChecked(c[2]),
+        catcher: text(c[3]),
+        date: parseDate(c[4]),
+        order: index
+      });
+    });
+    return rows;
+  }
+
+  // ---------- Choix du Pokémon à afficher ----------
+
+  function remembered() {
+    try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
+  }
+
+  function remember(key) {
+    try { localStorage.setItem(STORAGE_KEY, key); } catch {}
+  }
+
+  function update(rows) {
+    const byKey = new Map(rows.map(row => [row.key, row]));
+    const checked = rows.filter(row => row.caught);
+    let isNew = false;
+
+    if (history === null) {
+      // Premier chargement : ordre des dates, puis dernier Pokémon affiché lors de la session précédente
+      history = checked
+        .slice()
+        .sort((a, b) => (a.date - b.date) || (a.order - b.order))
+        .map(row => row.key);
+      const last = remembered();
+      if (last && history.includes(last)) {
+        history = history.filter(key => key !== last).concat(last);
+      }
+    } else {
+      const known = new Set(history);
+      const added = checked.filter(row => !known.has(row.key));
+      const stillChecked = new Set(checked.map(row => row.key));
+      history = history.filter(key => stillChecked.has(key)); // case décochée par erreur
+      if (added.length) {
+        added.sort((a, b) => (a.date - b.date) || (a.order - b.order));
+        history.push(...added.map(row => row.key));
+        isNew = true;
+      }
+    }
+
+    const key = history[history.length - 1];
+    show(key ? byKey.get(key) : null, isNew);
+  }
+
+  // ---------- Affichage ----------
+
+  function spriteUrls(id) {
+    const base = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon";
+    const shiny = settings.shiny ? "shiny/" : "";
+    const urls = [];
+    if (id <= 649) urls.push(`${base}/versions/generation-v/black-white/animated/${shiny}${id}.gif`);
+    urls.push(`${base}/${shiny}${id}.png`);
+    return urls;
+  }
+
+  function loadImage(urls) {
+    return new Promise((resolve, reject) => {
+      const tryNext = index => {
+        if (index >= urls.length) return reject(new Error("Sprite introuvable"));
+        const image = new Image();
+        image.onload = () => resolve(urls[index]);
+        image.onerror = () => tryNext(index + 1);
+        image.src = urls[index];
+      };
+      tryNext(0);
+    });
+  }
+
+  function sparkle() {
+    const points = [[-70, -40], [70, -45], [-60, 40], [65, 35], [0, -60]];
+    for (const [dx, dy] of points) {
+      const spark = document.createElement("span");
+      spark.className = "spark";
+      spark.textContent = "✦";
+      spark.style.setProperty("--dx", dx + "px");
+      spark.style.setProperty("--dy", dy + "px");
+      el.frame.appendChild(spark);
+      spark.addEventListener("animationend", () => spark.remove());
+    }
+  }
+
+  async function show(row, animate) {
+    const catcherText = row && settings.showCatcher && row.catcher ? `Attrapé par ${row.catcher}` : "";
+    const key = row ? row.key + "|" + catcherText : null;
+    if (key === shownKey) return;
+    shownKey = key;
+
+    if (!row) {
+      el.sprite.removeAttribute("src");
+      el.name.textContent = "";
+      el.catcher.textContent = "";
+      return;
+    }
+
+    try {
+      const url = await loadImage(spriteUrls(row.dex));
+      if (key !== shownKey) return; // une valeur plus récente est arrivée entre-temps
+      el.sprite.src = url;
+      el.name.textContent = row.name;
+      el.catcher.textContent = catcherText;
+      el.status.textContent = "";
+      remember(row.key);
+      if (animate) {
+        el.widget.classList.remove("appear");
+        void el.widget.offsetWidth; // relance l'animation
+        el.widget.classList.add("appear");
+        sparkle();
+      }
+    } catch (error) {
+      el.status.textContent = error.message;
+    }
+  }
+
+  async function refresh() {
+    try {
+      update(readRows(await loadSheet()));
+    } catch (error) {
+      el.status.textContent = error.message;
+    }
+  }
+
+  if (demo) {
+    const demoRows = [
+      { key: "a", dex: 644, name: "Zekrom", catcher: "Madou" },
+      { key: "b", dex: 6, name: "Dracaufeu", catcher: "Loulou" },
+      { key: "c", dex: 570, name: "Zorua", catcher: "Zertyx" }
+    ];
+    let index = 0;
+    show(demoRows[0], false);
+    setInterval(() => show(demoRows[++index % demoRows.length], true), 3000);
+  } else {
+    refresh();
+    setInterval(refresh, settings.refreshSeconds * 1000);
+  }
+</script>
+</body>
+</html>
