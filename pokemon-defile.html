@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Défilé du Shiny Dex</title>
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body {
+    color: #ffffff;
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-weight: 700;
+    text-shadow: 0 2px 4px rgba(0, 0, 0, .85);
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent);
+            mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent);
+  }
+  .status { position: absolute; left: 50%; top: 4px; transform: translateX(-50%); font-size: 14px; color: #ffd0d0; white-space: nowrap; }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div class="status" id="status"></div>
+
+<script>
+  // ===== À PERSONNALISER =====
+  const CONFIG = {
+    sheetId: "1JHDJ6BDDWOGBK37EygYfqgAEXM1Vhk_8aHGjKRTwtic", // partie entre /d/ et /edit dans l'URL
+    gid: "631955015",         // numéro après gid= dans l'URL : onglet à lire
+    columns: { dex: "B", caught: "F" },
+    speed: 70,                // vitesse de défilement, en pixels par seconde
+    spriteSize: 96,           // taille d'affichage des sprites, en pixels
+    spacing: 72,              // distance entre deux Pokémon, en pixels
+    greyOpacity: 0.35,        // opacité des Pokémon non capturés (0 à 1)
+    showNumbers: false,       // affiche le numéro sous chaque sprite
+    glowSeconds: 60,          // durée du halo doré après une nouvelle capture
+    refreshSeconds: 10        // fréquence de relecture de la feuille
+  };
+  // ===========================
+
+  const params = new URLSearchParams(location.search);
+  const settings = {
+    ...CONFIG,
+    sheetId: params.get("sheet") || CONFIG.sheetId,
+    gid: params.get("gid") || CONFIG.gid,
+    speed: Number(params.get("speed")) || CONFIG.speed,
+    showNumbers: params.has("numbers") ? params.get("numbers") !== "0" : CONFIG.showNumbers
+  };
+  const demo = params.get("demo") === "1";
+
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const status = document.getElementById("status");
+  const height = settings.spriteSize + (settings.showNumbers ? 18 : 0);
+
+  let entries = [];          // [{ dex, caught, caughtAt }]
+  const images = new Map();  // dex -> Image
+
+  // ---------- Lecture de la feuille ----------
+
+  function loadSheet() {
+    return new Promise((resolve, reject) => {
+      const callback = "sheetCallback" + Date.now();
+      const script = document.createElement("script");
+      const timer = setTimeout(() => finish(reject, new Error("Feuille inaccessible : vérifiez son partage")), 15000);
+
+      function finish(done, value) {
+        clearTimeout(timer);
+        window[callback] = () => {};
+        script.remove();
+        done(value);
+      }
+
+      window[callback] = data => finish(resolve, data);
+      window.google = { visualization: { Query: { setResponse: window[callback] } } };
+      script.onerror = () => finish(reject, new Error("Feuille inaccessible : vérifiez son partage"));
+
+      const c = settings.columns;
+      const query = new URLSearchParams({
+        tqx: "out:json;responseHandler:" + callback,
+        tq: `select ${c.dex}, ${c.caught}`,
+        gid: settings.gid,
+        headers: "1",
+        cacheBust: String(Date.now())
+      });
+      script.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(settings.sheetId)}/gviz/tq?${query}`;
+      document.head.appendChild(script);
+    });
+  }
+
+  function text(cell) {
+    if (!cell) return "";
+    return String(cell.f ?? cell.v ?? "").trim();
+  }
+
+  function isChecked(cell) {
+    if (!cell) return false;
+    if (cell.v === true) return true;
+    return ["true", "vrai", "x", "oui", "✓", "✔", "1"].includes(text(cell).toLowerCase());
+  }
+
+  function applyRows(rows) {
+    const previous = new Map(entries.map((entry, index) => [index + ":" + entry.dex, entry]));
+    const now = performance.now();
+    const next = [];
+    rows.forEach(({ dex, caught }) => {
+      const key = next.length + ":" + dex;
+      const before = previous.get(key);
+      const newlyCaught = caught && before && !before.caught;
+      next.push({
+        dex,
+        caught,
+        caughtAt: newlyCaught ? now : (caught && before ? before.caughtAt : null)
+      });
+    });
+    entries = next;
+  }
+
+  async function refresh() {
+    try {
+      const data = await loadSheet();
+      if (data.status === "error") {
+        throw new Error(data.errors?.[0]?.detailed_message || "Erreur Google Sheets");
+      }
+      const rows = [];
+      for (const row of data.table.rows) {
+        const c = row.c || [];
+        const dex = parseInt(text(c[0]), 10);
+        if (dex > 0) rows.push({ dex, caught: isChecked(c[1]) });
+      }
+      if (!rows.length) throw new Error("Aucun Pokémon trouvé dans la feuille");
+      applyRows(rows);
+      status.textContent = "";
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+
+  // ---------- Sprites ----------
+
+  function spriteFor(dex) {
+    let image = images.get(dex);
+    if (!image) {
+      image = new Image();
+      image.src = `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/shiny/${dex}.png`;
+      images.set(dex, image);
+    }
+    return image.complete && image.naturalWidth ? image : null;
+  }
+
+  // ---------- Défilement ----------
+
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = height;
+    canvas.style.height = height + "px";
+  }
+
+  let start = null;
+
+  function draw(time) {
+    if (start === null) start = time;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const count = entries.length;
+    if (count) {
+      // Le Pokémon n° k de la file est à x = largeur + k × espacement - distance parcourue :
+      // il entre par la droite et sort par la gauche, puis la liste recommence.
+      const size = settings.spriteSize;
+      const spacing = settings.spacing;
+      const travelled = canvas.width + (time - start) / 1000 * settings.speed;
+      const firstK = Math.max(0, Math.ceil((travelled - canvas.width - size) / spacing));
+      const lastK = Math.floor(travelled / spacing);
+      ctx.imageSmoothingEnabled = false;
+
+      // charge un peu en avance les sprites qui vont entrer
+      for (let k = lastK + 1; k <= lastK + 6; k++) spriteFor(entries[k % count].dex);
+
+      for (let k = firstK; k <= lastK; k++) {
+        const entry = entries[k % count];
+        const x = canvas.width + k * spacing - travelled;
+
+        const image = spriteFor(entry.dex);
+        ctx.save();
+        if (entry.caught) {
+          const glowing = entry.caughtAt !== null && time - entry.caughtAt < settings.glowSeconds * 1000;
+          ctx.filter = glowing
+            ? "drop-shadow(0 0 6px #ffe08a) drop-shadow(0 0 12px #ffb627)"
+            : "drop-shadow(0 2px 2px rgba(0, 0, 0, .7))";
+        } else {
+          ctx.filter = "grayscale(1) brightness(.8)";
+          ctx.globalAlpha = settings.greyOpacity;
+        }
+        if (image) ctx.drawImage(image, x, 0, size, size);
+        ctx.restore();
+
+        if (settings.showNumbers) {
+          ctx.save();
+          ctx.globalAlpha = entry.caught ? 1 : settings.greyOpacity + .2;
+          ctx.font = "700 13px 'Segoe UI', Arial, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#ffffff";
+          ctx.shadowColor = "rgba(0, 0, 0, .85)";
+          ctx.shadowBlur = 4;
+          ctx.fillText(String(entry.dex), x + size / 2, height - 3);
+          ctx.restore();
+        }
+      }
+    }
+    requestAnimationFrame(draw);
+  }
+
+  window.addEventListener("resize", resize);
+  resize();
+  requestAnimationFrame(draw);
+
+  if (demo) {
+    const rows = Array.from({ length: 151 }, (_, i) => ({ dex: i + 1, caught: Math.random() < .3 }));
+    applyRows(rows);
+    setInterval(() => {
+      const target = rows.find(row => !row.caught);
+      if (target) { target.caught = true; applyRows(rows); }
+    }, 4000);
+  } else {
+    refresh();
+    setInterval(refresh, settings.refreshSeconds * 1000);
+  }
+</script>
+</body>
+</html>
