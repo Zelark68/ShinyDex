@@ -238,7 +238,7 @@
         const image = spriteFor(entry.dex);
         ctx.save();
         if (entry.caught) {
-          const glowing = entry.caughtAt !== null && time - entry.caughtAt < settings.glowSeconds * 1000;
+          const glowing = entry.caughtAt !== null && time - entry.caughtAt < settings.glowSeconds * 0;
           ctx.filter = glowing
             ? "drop-shadow(0 0 6px #ffe08a) drop-shadow(0 0 12px #ffb627)"
             : "drop-shadow(0 2px 2px rgba(0, 0, 0, .7))";
