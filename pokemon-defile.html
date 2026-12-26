@@ -30,13 +30,14 @@
   const CONFIG = {
     sheetId: "1JHDJ6BDDWOGBK37EygYfqgAEXM1Vhk_8aHGjKRTwtic", // partie entre /d/ et /edit dans l'URL
     gid: "631955015",         // numéro après gid= dans l'URL : onglet à lire
-    columns: { dex: "A", caught: "E" },
     speed: 70,                // vitesse de défilement, en pixels par seconde
     spriteSize: 96,           // taille d'affichage des sprites, en pixels
     spacing: 72,              // distance entre deux Pokémon, en pixels
     greyOpacity: 0.35,        // opacité des Pokémon non capturés (0 à 1)
     showNumbers: false,       // affiche le numéro sous chaque sprite
     glowSeconds: 60,          // durée du halo doré après une nouvelle capture
+    only: "",                 // Pokémon à garder, ex. "494-649" ou "1-151,25" ; vide = tous
+    hunter: "",               // ne garder que les Pokémon d'un chasseur ; vide = tous
     refreshSeconds: 10        // fréquence de relecture de la feuille
   };
   // ===========================
@@ -49,7 +50,26 @@
     speed: Number(params.get("speed")) || CONFIG.speed,
     showNumbers: params.has("numbers") ? params.get("numbers") !== "0" : CONFIG.showNumbers
   };
+  settings.only = params.get("only") ?? CONFIG.only;
+  settings.hunter = params.get("hunter") ?? CONFIG.hunter;
   const demo = params.get("demo") === "1";
+
+  // Filtre : numéros du Pokédex (« 494-649 », « 1-151,25,133 ») et chasseur
+  function parseRanges(spec) {
+    const ranges = String(spec || "").split(/[,;\s]+/).filter(Boolean).map(part => {
+      const [a, b] = part.split("-").map(n => parseInt(n, 10));
+      return [a, Number.isFinite(b) ? b : a];
+    }).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
+    return dex => !ranges.length || ranges.some(([a, b]) => dex >= Math.min(a, b) && dex <= Math.max(a, b));
+  }
+  const inRange = parseRanges(settings.only);
+  const hunterFilter = String(settings.hunter || "").trim().toLowerCase();
+  function keep(dex, hunter) {
+    if (!inRange(dex)) return false;
+    if (hunterFilter && !String(hunter || "").toLowerCase().includes(hunterFilter)) return false;
+    return true;
+  }
+
 
   const canvas = document.getElementById("canvas");
   const ctx = canvas.getContext("2d");
@@ -78,10 +98,8 @@
       window.google = { visualization: { Query: { setResponse: window[callback] } } };
       script.onerror = () => finish(reject, new Error("Feuille inaccessible : vérifiez son partage"));
 
-      const c = settings.columns;
       const query = new URLSearchParams({
         tqx: "out:json;responseHandler:" + callback,
-        tq: `select ${c.dex}, ${c.caught}`,
         gid: settings.gid,
         headers: "1",
         cacheBust: String(Date.now())
@@ -94,6 +112,37 @@
   function text(cell) {
     if (!cell) return "";
     return String(cell.f ?? cell.v ?? "").trim();
+  }
+
+  // Repère les colonnes d'après leurs titres (« Name », « Caught », « Attrapé par ? », « Date et heure »)
+  function findColumns(data) {
+    const cols = data.table.cols || [];
+    const labels = cols.map(col => String(col.label || "").toLowerCase());
+    const find = test => labels.findIndex(test);
+    const rows = data.table.rows || [];
+    const numericAt = index => {
+      let numbers = 0, filled = 0;
+      for (const row of rows.slice(0, 30)) {
+        const value = text(row.c?.[index]);
+        if (!value) continue;
+        filled++;
+        if (/^\d+$/.test(value)) numbers++;
+      }
+      return filled > 0 && numbers / filled > 0.8;
+    };
+    const name = find(label => label.includes("name") || label === "nom" || label.includes("pokémon"));
+    let dex = find(label => label.includes("dex") || label.includes("n°") || label === "#" || label === "no");
+    if (dex < 0) {
+      for (let i = 0; i < cols.length; i++) if (i !== name && numericAt(i)) { dex = i; break; }
+    }
+    return {
+      dex,
+      name,
+      caught: find(label => label.includes("caught") || label.includes("capturé") || label.includes("validé")),
+      catcher: find(label => label.includes("attrapé") || label.includes("attrape")),
+      hunter: find(label => label.includes("shasse") || label.includes("chasse")),
+      date: find(label => label.includes("date"))
+    };
   }
 
   function isChecked(cell) {
@@ -125,11 +174,14 @@
       if (data.status === "error") {
         throw new Error(data.errors?.[0]?.detailed_message || "Erreur Google Sheets");
       }
+      const col = findColumns(data);
+      if (col.dex < 0) throw new Error("Colonne des numéros du Pokédex introuvable");
+      if (col.caught < 0) throw new Error("Colonne « Caught » introuvable");
       const rows = [];
       for (const row of data.table.rows) {
         const c = row.c || [];
-        const dex = parseInt(text(c[0]), 10);
-        if (dex > 0) rows.push({ dex, caught: isChecked(c[1]) });
+        const dex = parseInt(text(c[col.dex]), 10);
+        if (dex > 0 && keep(dex, col.hunter >= 0 ? text(c[col.hunter]) : "")) rows.push({ dex, caught: isChecked(c[col.caught]) });
       }
       if (!rows.length) throw new Error("Aucun Pokémon trouvé dans la feuille");
       applyRows(rows);
@@ -218,7 +270,7 @@
   requestAnimationFrame(draw);
 
   if (demo) {
-    const rows = Array.from({ length: 151 }, (_, i) => ({ dex: i + 1, caught: Math.random() < .3 }));
+    const rows = Array.from({ length: 151 }, (_, i) => ({ dex: i + 1, caught: Math.random() < .3 })).filter(row => keep(row.dex, ""));
     applyRows(rows);
     setInterval(() => {
       const target = rows.find(row => !row.caught);
