@@ -85,26 +85,7 @@
   const demo = params.get("demo") === "1";
   const STORAGE_KEY = "dernier-shiny-" + settings.sheetId + "-" + settings.gid;
 
-  settings.only = params.get("only") ?? CONFIG.only;
-  settings.hunter = params.get("hunter") ?? CONFIG.hunter;
-  const demo = params.get("demo") === "1";
-
-  // Filtre : numéros du Pokédex (« 494-649 », « 1-151,25,133 ») et chasseur
-  function parseRanges(spec) {
-    const ranges = String(spec || "").split(/[,;\s]+/).filter(Boolean).map(part => {
-      const [a, b] = part.split("-").map(n => parseInt(n, 10));
-      return [a, Number.isFinite(b) ? b : a];
-    }).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
-    return dex => !ranges.length || ranges.some(([a, b]) => dex >= Math.min(a, b) && dex <= Math.max(a, b));
-  }
-  const inRange = parseRanges(settings.only);
-  const hunterFilter = String(settings.hunter || "").trim().toLowerCase();
-  function keep(dex, hunter) {
-    if (!inRange(dex)) return false;
-    if (hunterFilter && !String(hunter || "").toLowerCase().includes(hunterFilter)) return false;
-    return true;
-  }
-
+ 
   const el = {
     widget: document.getElementById("widget"),
     frame: document.getElementById("frame"),
